@@ -1,3 +1,4 @@
+
 *{box-sizing:border-box;margin:0;padding:0;-webkit-font-smoothing:antialiased}
 html,body{height:100%}
 body{font-family:'Cairo',system-ui,sans-serif;background:#F6F4EF;color:#111;direction:rtl;display:flex;flex-direction:column;-webkit-tap-highlight-color:transparent;overscroll-behavior:none}
@@ -136,7 +137,7 @@ textarea.inp{height:auto;padding:12px 14px;line-height:1.6;resize:none}
 .hint{text-align:center;font-size:10.5px;color:#94918A;font-weight:500;margin-top:2px}
 .delbtn{height:46px;border-radius:13px;border:1px solid #EFD9D9;background:#FCF3F3;color:#B23B3B;font-size:13px;font-weight:700;width:100%;cursor:pointer}
 /* toast */
-.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(86px + env(safe-area-inset-bottom));background:#111;color:#fff;font-size:12.5px;font-weight:600;padding:11px 16px;border-radius:12px;z-index:99;max-width:88%;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(140px + env(safe-area-inset-bottom));background:#111;color:#fff;font-size:12.5px;font-weight:600;padding:11px 16px;border-radius:12px;z-index:99;max-width:88%;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.25);pointer-events:none}
 .toast[hidden]{display:none}
 /* install tip */
 .tip{background:#EDEAE1;border-radius:14px;padding:11px 12px;display:flex;gap:9px;align-items:flex-start;margin-bottom:12px}
