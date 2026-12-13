@@ -9,6 +9,11 @@ let draft = null;
 
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
+(function () {
+  const st = document.createElement('style');
+  st.textContent = '.grp{margin:16px 0 2px}.grphead{display:flex;align-items:baseline;justify-content:space-between;padding:0 2px 8px}.grphead b{font-size:14px;font-weight:800}.grphead span{font-size:11.5px;color:#8A8781;font-weight:600}.grp .rows{margin:0}.mini{flex-wrap:wrap}.mini a{flex:1 1 40%}.syncline{margin-top:9px;text-align:center;font-size:11.5px;color:#8A8781;font-weight:600}';
+  document.head.appendChild(st);
+})();
 let toastTimer = null;
 
 /* ---------- helpers ---------- */
@@ -36,6 +41,7 @@ const C_PIECES = ['مفيش قطع', 'قطعة واحدة', 'قطعتين', 'ق�
 const C_SALES = ['مفيش مبيعات', 'بيعة واحدة', 'بيعتين', 'بيعات', 'بيعة'];
 const C_EXP = ['مفيش مصاريف', 'مصروف واحد', 'مصروفين', 'مصاريف', 'مصروف'];
 const C_PEOPLE = ['مفيش حد', 'شخص واحد', 'شخصين', 'أشخاص', 'شخص'];
+const C_GROUPS = ['مفيش قسم', 'قسم واحد', 'قسمين', 'أقسام', 'قسم'];
 
 function toast(msg) {
   toastEl.textContent = msg;
@@ -50,12 +56,122 @@ function load() {
     if (raw) {
       const d = JSON.parse(raw) || {};
       ['stock', 'purchases', 'sales', 'expenses', 'debts'].forEach(k => { db[k] = Array.isArray(d[k]) ? d[k] : []; });
+      db.trash = Array.isArray(d.trash) ? d.trash : [];
     }
   } catch (e) { console.warn('load failed', e); }
 }
-function persist() {
+function persist(opts) {
+  ['stock', 'purchases', 'sales', 'expenses', 'debts'].forEach(k => {
+    (db[k] || []).forEach(r => { if (!r.u) r.u = num(r.createdAt) || Date.now(); });
+  });
   try { localStorage.setItem(KEY, JSON.stringify(db)); }
   catch (e) { toast('مش قادر يحفظ على الجهاز — المساحة مليانة؟'); }
+  if (!opts || opts.push !== false) queueSync();
+}
+
+/* ---------- المزامنة بين الموبايلين (جوجل شيت) ---------- */
+const SYNC_URL_KEY = 'sawa.sync.url';
+const SYNC_LAST_KEY = 'sawa.sync.last';
+const SYNC_ID_KEY = 'sawa.sync.client';
+const KINDS = ['stock', 'purchases', 'sales', 'expenses', 'debts'];
+const READ_VIEWS = ['home', 'stock', 'sales', 'purchases', 'expenses', 'debts'];
+const sync = { url: '', last: 0, busy: false, err: '', pending: false, timer: null };
+try {
+  sync.url = localStorage.getItem(SYNC_URL_KEY) || '';
+  sync.last = num(localStorage.getItem(SYNC_LAST_KEY));
+} catch (e) {}
+const clientId = (() => {
+  let id = '';
+  try { id = localStorage.getItem(SYNC_ID_KEY) || ''; } catch (e) {}
+  if (!id) { id = uid(); try { localStorage.setItem(SYNC_ID_KEY, id); } catch (e) {} }
+  return id;
+})();
+
+const stampOf = r => num(r && (r.u || r.createdAt));
+function bury(kind, id) {
+  db.trash = db.trash || [];
+  db.trash.push({ k: kind, id: id, u: Date.now() });
+  if (db.trash.length > 800) db.trash = db.trash.slice(-800);
+}
+function mergeDocs(a, b) {
+  const out = { stock: [], purchases: [], sales: [], expenses: [], debts: [], trash: [] };
+  KINDS.forEach(k => {
+    const m = new Map();
+    const put = r => {
+      if (!r || !r.id) return;
+      const prev = m.get(r.id);
+      if (!prev || stampOf(r) >= stampOf(prev)) m.set(r.id, r);
+    };
+    ((a && a[k]) || []).forEach(put);
+    ((b && b[k]) || []).forEach(put);
+    out[k] = [...m.values()];
+  });
+  const tm = new Map();
+  ((a && a.trash) || []).concat((b && b.trash) || []).forEach(t => {
+    if (!t || !t.id || !t.k) return;
+    const key = t.k + ':' + t.id;
+    const prev = tm.get(key);
+    if (!prev || num(t.u) >= num(prev.u)) tm.set(key, t);
+  });
+  out.trash = [...tm.values()].sort((x, y) => num(y.u) - num(x.u)).slice(0, 800);
+  out.trash.forEach(t => { out[t.k] = (out[t.k] || []).filter(r => !(r.id === t.id && stampOf(r) <= num(t.u))); });
+  return out;
+}
+function adoptDoc(doc) {
+  if (!doc) return false;
+  const merged = mergeDocs(db, doc);
+  KINDS.forEach(k => { db[k] = merged[k]; });
+  db.trash = merged.trash;
+  try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) {}
+  return true;
+}
+function setSyncUrl(u) {
+  sync.url = String(u || '').trim();
+  try { sync.url ? localStorage.setItem(SYNC_URL_KEY, sync.url) : localStorage.removeItem(SYNC_URL_KEY); } catch (e) {}
+}
+function queueSync() {
+  if (!sync.url) return;
+  clearTimeout(sync.timer);
+  sync.timer = setTimeout(() => syncNow('local'), 700);
+}
+function syncNow(reason) {
+  if (!sync.url) return Promise.resolve();
+  if (sync.busy) { sync.pending = true; return Promise.resolve(); }
+  sync.busy = true;
+  const body = JSON.stringify({ action: 'sync', client: clientId, doc: db });
+  const done = ok => {
+    sync.busy = false;
+    renderSyncState();
+    if (sync.pending) { sync.pending = false; return syncNow('pending'); }
+    if (ok && READ_VIEWS.indexOf(route.name) > -1) render();
+    return Promise.resolve();
+  };
+  return fetch(sync.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body, redirect: 'follow' })
+    .then(r => r.text())
+    .then(txt => {
+      const res = JSON.parse(txt);
+      if (!res || !res.ok) throw new Error((res && res.error) || 'رد غير مفهوم');
+      adoptDoc(res.doc);
+      sync.last = Date.now(); sync.err = '';
+      try { localStorage.setItem(SYNC_LAST_KEY, String(sync.last)); } catch (e) {}
+      return done(true);
+    })
+    .catch(e => { sync.err = String((e && e.message) || e); return done(false); });
+}
+function syncAgo() {
+  if (!sync.last) return 'لسه ما اتزامنتش';
+  const mins = Math.round((Date.now() - sync.last) / 60000);
+  if (mins < 1) return 'آخر مزامنة دلوقتي';
+  if (mins < 60) return 'آخر مزامنة قبل ' + mins + ' دقيقة';
+  const hrs = Math.round(mins / 60);
+  return 'آخر مزامنة قبل ' + hrs + ' ساعة';
+}
+function renderSyncState() {
+  const el = document.getElementById('syncState');
+  if (!el) return;
+  if (!sync.url) { el.textContent = 'مش متزامن'; return; }
+  if (sync.busy) { el.textContent = 'بيزامن…'; return; }
+  el.textContent = sync.err ? 'المزامنة واقفة — افتح شاشة المزامنة' : syncAgo();
 }
 
 /* ---------- totals ---------- */
@@ -127,7 +243,9 @@ function viewHome() {
         <a data-go="purchases">المشتريات</a>
         <a data-go="expenses">المصروفات</a>
         <a data-go="backup">نسخة احتياطية</a>
+        <a data-go="sync">المزامنة</a>
       </div>
+      <div class="syncline" data-go="sync"><span id="syncState">${sync.url ? (sync.err ? 'المزامنة واقفة — اضغط هنا' : syncAgo()) : 'مش متزامن — اضغط هنا'}</span></div>
       <div class="sect feedhead"><h2>آخر الحركة</h2><a>الكل</a></div>
       ${feed}
     </main>
@@ -135,21 +253,41 @@ function viewHome() {
   </div>`;
 }
 
+function stockGroups(needle) {
+  const groups = [];
+  const byName = new Map();
+  db.stock.forEach(r => {
+    const key = String(r.name || 'بدون اسم').trim();
+    if (!byName.has(key)) { const g = { name: key, rows: [], qty: 0, value: 0, costValue: 0 }; byName.set(key, g); groups.push(g); }
+    const g = byName.get(key);
+    g.rows.push(r);
+    g.qty += num(r.qty);
+    g.value += num(r.qty) * num(r.price);
+    g.costValue += num(r.qty) * num(r.cost);
+  });
+  const hit = r => !needle || [r.name, r.color, r.size].join(' ').includes(needle);
+  return groups.filter(g => g.rows.some(hit));
+}
+
 function viewStock() {
   const q = (draft && draft.q) || '';
-  const rows = db.stock.filter(r => !q || [r.name, r.color, r.size].join(' ').includes(q));
+  const needle = String(q || '').trim();
+  const groups = stockGroups(needle);
   const body = db.stock.length === 0
     ? emptyBox('لسه مفيش قطع في المخزون', 'ابدأ بأول قطعة: الاسم (هودي / بنطلون)، اللون (شانيه / بني / أسود)، المقاس، الكمية، سعر التكلفة وسعر البيع.', 'أضف أول قطعة', 'stockItem')
-    : (rows.length === 0
+    : (groups.length === 0
       ? `<div class="empty"><b>مفيش نتيجة للبحث</b><p>جرّب اسم تاني أو لون تاني.</p></div>`
-      : `<ul class="rows">${rows.map(r => `<li class="row" data-edit-stock="${r.id}">
-          <div><div class="name">${esc(r.name)}</div><div class="chips"><span class="chip">${esc(r.color || 'بدون لون')}</span><span class="chip">${esc(r.size || 'مقاس حر')}</span></div></div>
-          <div class="qty"><b>${money(r.qty)}</b><span>قطعة</span></div>
-          <div class="pcol"><b>${money(r.price)}</b><span>ج.م</span></div>
-        </li>`).join('')}</ul>`);
+      : groups.map(g => `<section class="grp">
+          <div class="grphead"><b>${esc(g.name)}</b><span>${cnt(g.qty, C_PIECES)} · ${money(g.value)} ج.م</span></div>
+          <ul class="rows">${g.rows.map(r => `<li class="row" data-edit-stock="${r.id}">
+            <div><div class="name">${esc(r.color || 'بدون لون')}</div><div class="chips"><span class="chip">${esc(r.size || 'مقاس حر')}</span></div></div>
+            <div class="qty"><b>${money(r.qty)}</b><span>قطعة</span></div>
+            <div class="pcol"><b>${money(r.price)}</b><span>ج.م</span></div>
+          </li>`).join('')}</ul>
+        </section>`).join(''));
 
   return `<div class="screen">
-    ${topHead('المخزون', `${cnt(stockQty(), C_PIECES)} · قيمة ${money(stockValue())} ج.م`, addBtn('أضف قطعة', 'stockItem'))}
+    ${topHead('المخزون', `${cnt(stockQty(), C_PIECES)} · ${groups.length ? cnt(groups.length, C_GROUPS) : 'مفيش أقسام'} · قيمة ${money(stockValue())} ج.م`, addBtn('أضف قطعة', 'stockItem'))}
     <main>
       ${db.stock.length ? `<div class="search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="stockSearch" class="plain" placeholder="دوّر على قطعة أو لون" value="${esc(q)}" style="border:0;outline:0;background:none;font:inherit;color:inherit;width:100%;text-align:right"></div>` : ''}
       ${body}
@@ -376,6 +514,46 @@ function viewStockItem() {
   </div>`;
 }
 
+function viewSync() {
+  const connected = !!sync.url;
+  const rows = db.stock.length + db.purchases.length + db.sales.length + db.expenses.length + db.debts.length;
+  return `<div class="screen">
+    ${formHead('المزامنة', connected ? 'مربوط بجوجل شيت' : 'مش مربوط')}
+    <main>
+      <div class="total"><div><div class="tl">حالة المزامنة</div><div class="tn" id="syncState">${connected ? (sync.err ? 'المزامنة واقفة' : syncAgo()) : 'مش متزامن'}</div><div class="tl2">${money(rows)} سجل على التليفون ده</div></div></div>
+      <div class="form" style="margin-top:14px">
+        ${connected ? `
+          <button class="cta" onclick="syncNow('manual')">زامن دلوقتي</button>
+          <div class="empty" style="margin-top:6px"><b>إزاي بيشتغل</b><p>البيانات بتتحفظ في جوجل شيت على حساب ورشة، وكل تليفون مربوط بنفس الرابط بيشوف نفس البيانات. أي تعديل من أي تليفون بيوصل للتاني لوحده.</p></div>
+          <button class="addbtn" style="background:transparent;cursor:pointer" onclick="unlinkSync()">افصل التزامن من التليفون ده</button>
+        ` : `
+          <div class="field"><span class="flabel">رابط المزامنة</span><input id="syncUrlInput" class="inp" placeholder="الصق الرابط هنا" value=""></div>
+          <button class="cta" onclick="saveSyncFromInput()">اربط التزامن</button>
+          <div class="empty" style="margin-top:6px"><b>الرابط ده إيه؟</b><p>لينك بيجيبهالك من المحادثة، وهو اللي بيفتح البيانات المشتركة. الصقه هنا مرة واحدة على كل تليفون، وبعدها كل حاجة بتتزامن لوحدها.</p></div>
+        `}
+      </div>
+    </main>
+    ${tabbar('')}
+  </div>`;
+}
+
+function saveSyncFromInput() {
+  const el = document.getElementById('syncUrlInput');
+  const v = el ? String(el.value || '').trim() : '';
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec/.test(v)) { toast('الرابط مش صح'); return; }
+  setSyncUrl(v);
+  render();
+  toast('بنجرب الرابط…');
+  syncNow('connect').then(() => { toast(sync.err ? 'الرابط مش شغال — اتأكد إنه كامل' : 'المزامنة شغالة'); });
+}
+
+function unlinkSync() {
+  if (!confirm('تفصل التزامن من التليفون ده؟ البيانات اللي على التليفون هتفضل موجودة.')) return;
+  setSyncUrl('');
+  render();
+  toast('اتفصل');
+}
+
 function viewBackup() {
   const rows = db.stock.length + db.purchases.length + db.sales.length + db.expenses.length + db.debts.length;
   return `<div class="screen">
@@ -385,7 +563,7 @@ function viewBackup() {
       <div class="form" style="margin-top:14px">
         <button class="cta" onclick="exportBackup()">نزّل نسخة على الموبايل</button>
         <label class="addbtn" style="cursor:pointer;text-align:center;display:grid">استورد نسخة من ملف<input type="file" accept="application/json,.json" style="display:none" onchange="importBackup(this)"></label>
-        <div class="empty" style="margin-top:6px"><b>البيانات محفوظة فين؟</b><p>البيانات متخزنة في المتصفح على التليفون ده بس — مفيش سيرفر ومفيش حساب. لو مسحت بيانات كروم، أو غيّرت التليفون، أو فتحت اللينك من تليفون تاني، هتلاقي الأب فاضي. عشان كده نزّل نسخة كل فترة من هنا.</p></div>
+        <div class="empty" style="margin-top:6px"><b>البيانات محفوظة فين؟</b><p>${sync.url ? 'البيانات محفوظة على التليفون ده، ومتزامنة كمان مع جوجل شيت على حساب ورشة — فالتليفون التاني بيشوف نفس الحاجات. لو مسحت بيانات كروم، ارجع اربط المزامنة وهتنزل تاني.' : 'البيانات متخزنة في المتصفح على التليفون ده بس. اربط المزامنة من شاشة «المزامنة» عشان تبقى مشتركة بين التليفونات، ونزّل نسخة كل فترة كحماية زيادة.'}</p></div>
       </div>
     </main>
   </div>`;
@@ -403,6 +581,7 @@ function freshDraft(name, params) {
       return row ? Object.assign({ custom: {} }, row) : { name: '', color: '', size: '', qty: 1, cost: '', price: '', custom: {} };
     }
     case 'stock': return { q: '' };
+    case 'sync': return {};
     case 'debts': return { filter: 'all' };
     default: return {};
   }
@@ -420,7 +599,7 @@ function render() {
   const views = {
     home: viewHome, stock: viewStock, purchases: viewPurchases, sales: viewSales,
     expenses: viewExpenses, debts: viewDebts, sale: viewSale, purchase: viewPurchase,
-    expense: viewExpense, debt: viewDebt, stockItem: viewStockItem, backup: viewBackup
+    expense: viewExpense, debt: viewDebt, stockItem: viewStockItem, backup: viewBackup, sync: viewSync
   };
   app.innerHTML = (views[route.name] || viewHome)();
   const s = document.getElementById('stockSearch');
@@ -430,8 +609,14 @@ function render() {
 function filterStock(q) {
   draft.q = q;
   const needle = String(q || '').trim();
-  document.querySelectorAll('.rows .row[data-edit-stock]').forEach(row => {
-    row.style.display = !needle || row.textContent.includes(needle) ? '' : 'none';
+  document.querySelectorAll('.grp').forEach(grp => {
+    let shown = 0;
+    grp.querySelectorAll('.row[data-edit-stock]').forEach(row => {
+      const ok = !needle || row.textContent.includes(needle);
+      row.style.display = ok ? '' : 'none';
+      if (ok) shown++;
+    });
+    grp.style.display = shown ? '' : 'none';
   });
 }
 
@@ -468,7 +653,7 @@ function saveSale() {
     payment: d.payment === 'collected' ? 'collected' : 'cod', createdAt: Date.now()
   });
   const row = db.stock.find(r => r.name === String(d.name).trim() && String(r.color || '') === String(d.color || '').trim() && String(r.size || '') === String(d.size || '').trim());
-  if (row) row.qty = Math.max(0, num(row.qty) - qty);
+  if (row) { row.qty = Math.max(0, num(row.qty) - qty); row.u = Date.now(); }
   persist();
   toast(row ? 'البيعة اتسجلت ونقصت من المخزون' : 'البيعة اتسجلت (مفيش قطعة مطابقة في المخزون)');
   go('sales');
@@ -510,23 +695,25 @@ function saveStockItem() {
   };
   if (d.id) {
     const i = db.stock.findIndex(r => r.id === d.id);
-    if (i > -1) db.stock[i] = Object.assign({}, db.stock[i], row);
+    if (i > -1) db.stock[i] = Object.assign({}, db.stock[i], row, { u: Date.now() });
   } else {
     const same = db.stock.find(r => r.name === row.name && r.color === row.color && r.size === row.size);
-    if (same) { same.qty = num(same.qty) + row.qty; same.cost = row.cost || same.cost; same.price = row.price || same.price; }
-    else db.stock.push(Object.assign({ id: uid(), createdAt: Date.now() }, row));
+    if (same) { same.qty = num(same.qty) + row.qty; same.cost = row.cost || same.cost; same.price = row.price || same.price; same.u = Date.now(); }
+    else db.stock.push(Object.assign({ id: uid(), createdAt: Date.now(), u: Date.now() }, row));
   }
   persist(); toast(d.id ? 'التعديل اتحفظ' : 'القطعة اتضافت'); go('stock');
 }
 
 function delStock(id) {
   if (!confirm('تمسح القطعة دي من المخزون؟')) return;
+  bury('stock', id);
   db.stock = db.stock.filter(r => r.id !== id);
   persist(); toast('اتمسحت'); go('stock');
 }
 
 function delRecord(kind, id) {
   if (!confirm('تمسح السجل ده؟')) return;
+  bury(kind, id);
   db[kind] = db[kind].filter(r => r.id !== id);
   persist(); toast('اتمسح'); render();
 }
@@ -535,6 +722,7 @@ function toggleDebt(id) {
   const d = db.debts.find(x => x.id === id);
   if (!d) return;
   d.status = d.status === 'paid' ? 'due' : 'paid';
+  d.u = Date.now();
   if (d.status === 'paid') d.lastFollow = todayISO();
   persist();
   toast(d.status === 'paid' ? 'اتعلّم إنه اتحصل' : 'رجعناه لسه');
@@ -565,6 +753,12 @@ function importBackup(input) {
       if (!confirm('هيتم استبدال البيانات الحالية باللي في الملف. تكمل؟')) { input.value = ''; return; }
       ['stock', 'purchases', 'sales', 'expenses', 'debts'].forEach(k => { db[k] = Array.isArray(data[k]) ? data[k] : []; });
       persist(); toast('البيانات اتحمّلت'); go('home');
+if (sync.url) {
+  syncNow('boot');
+  setInterval(() => { if (!document.hidden && sync.url) syncNow('tick'); }, 300000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && sync.url) syncNow('visible'); });
+  window.addEventListener('online', () => { if (sync.url) syncNow('online'); });
+}
     } catch (e) {
       toast('الملف مش مفهوم — اتأكد إنه نسخة من الأب');
     }
@@ -600,6 +794,17 @@ document.addEventListener('click', ev => {
 
 /* ---------- boot ---------- */
 load();
+(function () {
+  const h = location.hash || '';
+  const i = h.indexOf('sync=');
+  if (i > -1) {
+    const raw = h.slice(i + 5).split('&')[0];
+    let u = raw;
+    try { u = decodeURIComponent(raw); } catch (e) {}
+    if (u) setSyncUrl(u);
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+  }
+})();
 if (localStorage.getItem('sawa.tip.dismissed') === '1') {
   const oldView = viewHome;
   viewHome = function () { return oldView().replace(/<div class="tip"[\s\S]*?<\/div>\s*<\/div>/, ''); };
