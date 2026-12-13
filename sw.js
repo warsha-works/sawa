@@ -1,4 +1,4 @@
-const CACHE = 'sawa-admin-v6';
+const CACHE = 'sawa-admin-v7';
 const ASSETS = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icon.svg', './icon-maskable.svg'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE)
