@@ -11,7 +11,7 @@ const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
 (function () {
   const st = document.createElement('style');
-  st.textContent = '.grp{margin:16px 0 2px}.grphead{display:flex;align-items:baseline;justify-content:space-between;padding:0 2px 8px}.grphead b{font-size:14px;font-weight:800}.grphead span{font-size:11.5px;color:#8A8781;font-weight:600}.grp .rows{margin:0}.mini{flex-wrap:wrap}.mini a{flex:1 1 40%}.syncline{margin-top:9px;text-align:center;font-size:11.5px;color:#8A8781;font-weight:600}';
+  st.textContent = '.grp{margin:16px 0 2px}.grphead{display:flex;align-items:baseline;justify-content:space-between;padding:0 2px 8px}.grphead b{font-size:14px;font-weight:800}.grphead span{font-size:11.5px;color:#8A8781;font-weight:600}.grp .rows{margin:0}.sizeblock{margin:0 0 6px}.sizehead{display:flex;align-items:baseline;justify-content:space-between;padding:4px 2px 6px}.sizehead b{font-size:12px;font-weight:700;color:#5C5951}.sizehead span{font-size:11px;color:#94918A;font-weight:600}.mini{flex-wrap:wrap}.mini a{flex:1 1 40%}.syncline{margin-top:9px;text-align:center;font-size:11.5px;color:#8A8781;font-weight:600}';
   document.head.appendChild(st);
 })();
 let toastTimer = null;
@@ -42,6 +42,32 @@ const C_SALES = ['مفيش مبيعات', 'بيعة واحدة', 'بيعتين',
 const C_EXP = ['مفيش مصاريف', 'مصروف واحد', 'مصروفين', 'مصاريف', 'مصروف'];
 const C_PEOPLE = ['مفيش حد', 'شخص واحد', 'شخصين', 'أشخاص', 'شخص'];
 const C_GROUPS = ['مفيش قسم', 'قسم واحد', 'قسمين', 'أقسام', 'قسم'];
+const CATEGORY_ORDER = ['سويت بانتس وايدليج', 'هودي أوفر سايز سادة', 'هودي أوفر سايز دبل سوسته', 'هودي دبل سوسة طباعة', 'هودي راوند طباعة'];
+const NAME_MAP = {
+  'بنطلون': 'سويت بانتس وايدليج',
+  'هودي أسود': 'هودي أوفر سايز سادة',
+  'هودي': 'هودي أوفر سايز سادة',
+  'هودي بسوسته': 'هودي أوفر سايز دبل سوسته',
+  'هودي دبل سوسته': 'هودي أوفر سايز دبل سوسته',
+  'هودي دبل سوسته طباعة': 'هودي دبل سوسة طباعة',
+  'هودي راوند': 'هودي راوند طباعة'
+};
+const SIZE_ORDER = ['S', 'M', 'L', 'XL', '2XL', '3XL'];
+const sizeRank = s => { const i = SIZE_ORDER.indexOf(String(s || '').toUpperCase()); return i < 0 ? 99 : i; };
+function categoryOf(r) {
+  const name = String((r && r.name) || '').trim();
+  if (name === 'هودي بسوسته' && String(r.color || '').trim() === 'أبيض طباعة') return 'هودي دبل سوسة طباعة';
+  return NAME_MAP[name] || name || 'بدون قسم';
+}
+function migrateStockNames() {
+  let changed = 0;
+  const now = Date.now();
+  (db.stock || []).forEach(r => {
+    const target = categoryOf(r);
+    if (target && target !== String(r.name || '').trim()) { r.name = target; r.u = now; changed++; }
+  });
+  return changed;
+}
 
 function toast(msg) {
   toastEl.textContent = msg;
@@ -59,6 +85,7 @@ function load() {
       db.trash = Array.isArray(d.trash) ? d.trash : [];
     }
   } catch (e) { console.warn('load failed', e); }
+  if (migrateStockNames()) { try { persist(); } catch (e) {} }
 }
 function persist(opts) {
   ['stock', 'purchases', 'sales', 'expenses', 'debts'].forEach(k => {
@@ -253,41 +280,52 @@ function viewHome() {
   </div>`;
 }
 
-function stockGroups(needle) {
-  const groups = [];
-  const byName = new Map();
-  db.stock.forEach(r => {
-    const key = String(r.name || 'بدون اسم').trim();
-    if (!byName.has(key)) { const g = { name: key, rows: [], qty: 0, value: 0, costValue: 0 }; byName.set(key, g); groups.push(g); }
-    const g = byName.get(key);
-    g.rows.push(r);
-    g.qty += num(r.qty);
-    g.value += num(r.qty) * num(r.price);
-    g.costValue += num(r.qty) * num(r.cost);
-  });
+function stockTree(needle) {
   const hit = r => !needle || [r.name, r.color, r.size].join(' ').includes(needle);
-  return groups.filter(g => g.rows.some(hit));
+  const cats = [];
+  const byCat = new Map();
+  db.stock.filter(hit).forEach(r => {
+    const cname = categoryOf(r);
+    let c = byCat.get(cname);
+    if (!c) { c = { name: cname, qty: 0, value: 0, sizes: [], bySize: new Map() }; byCat.set(cname, c); cats.push(c); }
+    c.qty += num(r.qty); c.value += num(r.qty) * num(r.price);
+    const sname = String(r.size || '').trim() || 'مقاس حر';
+    let sz = c.bySize.get(sname);
+    if (!sz) { sz = { name: sname, qty: 0, rows: [] }; c.bySize.set(sname, sz); c.sizes.push(sz); }
+    sz.rows.push(r); sz.qty += num(r.qty);
+  });
+  cats.sort((a, b) => {
+    const ia = CATEGORY_ORDER.indexOf(a.name), ib = CATEGORY_ORDER.indexOf(b.name);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || String(a.name).localeCompare(String(b.name), 'ar');
+  });
+  cats.forEach(c => {
+    c.sizes.sort((a, b) => sizeRank(a.name) - sizeRank(b.name) || String(a.name).localeCompare(String(b.name), 'ar'));
+    c.sizes.forEach(sz => sz.rows.sort((a, b) => String(a.color || '').localeCompare(String(b.color || ''), 'ar')));
+  });
+  return cats;
 }
 
 function viewStock() {
   const q = (draft && draft.q) || '';
   const needle = String(q || '').trim();
-  const groups = stockGroups(needle);
+  const cats = stockTree(needle);
   const body = db.stock.length === 0
-    ? emptyBox('لسه مفيش قطع في المخزون', 'ابدأ بأول قطعة: الاسم (هودي / بنطلون)، اللون (شانيه / بني / أسود)، المقاس، الكمية، سعر التكلفة وسعر البيع.', 'أضف أول قطعة', 'stockItem')
-    : (groups.length === 0
+    ? emptyBox('لسه مفيش قطع في المخزون', 'ابدأ بأول قطعة: القسم (هودي أوفر سايز سادة / سويت بانتس وايدليج)، اللون، المقاس، الكمية، سعر التكلفة وسعر البيع.', 'أضف أول قطعة', 'stockItem')
+    : (cats.length === 0
       ? `<div class="empty"><b>مفيش نتيجة للبحث</b><p>جرّب اسم تاني أو لون تاني.</p></div>`
-      : groups.map(g => `<section class="grp">
-          <div class="grphead"><b>${esc(g.name)}</b><span>${cnt(g.qty, C_PIECES)} · ${money(g.value)} ج.م</span></div>
-          <ul class="rows">${g.rows.map(r => `<li class="row" data-edit-stock="${r.id}">
-            <div><div class="name">${esc(r.color || 'بدون لون')}</div><div class="chips"><span class="chip">${esc(r.size || 'مقاس حر')}</span></div></div>
-            <div class="qty"><b>${money(r.qty)}</b><span>قطعة</span></div>
-            <div class="pcol"><b>${money(r.price)}</b><span>ج.م</span></div>
-          </li>`).join('')}</ul>
+      : cats.map(c => `<section class="grp">
+          <div class="grphead"><b>${esc(c.name)}</b><span>${cnt(c.qty, C_PIECES)} · ${money(c.value)} ج.م</span></div>
+          ${c.sizes.map(sz => `<div class="sizeblock">
+            <div class="sizehead"><b>مقاس ${esc(sz.name)}</b><span>${cnt(sz.qty, C_PIECES)}</span></div>
+            <ul class="rows">${sz.rows.map(r => `<li class="row" data-edit-stock="${r.id}" data-s="${esc([r.name, r.color, r.size].join(' '))}">
+              <div><div class="name">${esc(r.color || 'بدون لون')}</div><div class="chips"><span class="chip">${money(r.qty)} قطعة</span></div></div>
+              <div class="pcol"><b>${money(r.price)}</b><span>ج.م</span></div>
+            </li>`).join('')}</ul>
+          </div>`).join('')}
         </section>`).join(''));
 
   return `<div class="screen">
-    ${topHead('المخزون', `${cnt(stockQty(), C_PIECES)} · ${groups.length ? cnt(groups.length, C_GROUPS) : 'مفيش أقسام'} · قيمة ${money(stockValue())} ج.م`, addBtn('أضف قطعة', 'stockItem'))}
+    ${topHead('المخزون', `${cnt(stockQty(), C_PIECES)} · ${cats.length ? cnt(cats.length, C_GROUPS) : 'مفيش أقسام'} · قيمة ${money(stockValue())} ج.م`, addBtn('أضف قطعة', 'stockItem'))}
     <main>
       ${db.stock.length ? `<div class="search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="stockSearch" class="plain" placeholder="دوّر على قطعة أو لون" value="${esc(q)}" style="border:0;outline:0;background:none;font:inherit;color:inherit;width:100%;text-align:right"></div>` : ''}
       ${body}
@@ -611,10 +649,15 @@ function filterStock(q) {
   const needle = String(q || '').trim();
   document.querySelectorAll('.grp').forEach(grp => {
     let shown = 0;
-    grp.querySelectorAll('.row[data-edit-stock]').forEach(row => {
-      const ok = !needle || row.textContent.includes(needle);
-      row.style.display = ok ? '' : 'none';
-      if (ok) shown++;
+    grp.querySelectorAll('.sizeblock').forEach(block => {
+      let blockShown = 0;
+      block.querySelectorAll('.row[data-edit-stock]').forEach(row => {
+        const ok = !needle || String(row.dataset.s || '').includes(needle);
+        row.style.display = ok ? '' : 'none';
+        if (ok) blockShown++;
+      });
+      block.style.display = blockShown ? '' : 'none';
+      shown += blockShown;
     });
     grp.style.display = shown ? '' : 'none';
   });
@@ -813,4 +856,4 @@ if (sync.url) {
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
-}
+                                            }
