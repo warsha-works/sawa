@@ -753,12 +753,6 @@ function importBackup(input) {
       if (!confirm('هيتم استبدال البيانات الحالية باللي في الملف. تكمل؟')) { input.value = ''; return; }
       ['stock', 'purchases', 'sales', 'expenses', 'debts'].forEach(k => { db[k] = Array.isArray(data[k]) ? data[k] : []; });
       persist(); toast('البيانات اتحمّلت'); go('home');
-if (sync.url) {
-  syncNow('boot');
-  setInterval(() => { if (!document.hidden && sync.url) syncNow('tick'); }, 300000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && sync.url) syncNow('visible'); });
-  window.addEventListener('online', () => { if (sync.url) syncNow('online'); });
-}
     } catch (e) {
       toast('الملف مش مفهوم — اتأكد إنه نسخة من الأب');
     }
@@ -810,7 +804,13 @@ if (localStorage.getItem('sawa.tip.dismissed') === '1') {
   viewHome = function () { return oldView().replace(/<div class="tip"[\s\S]*?<\/div>\s*<\/div>/, ''); };
 }
 go('home');
+if (sync.url) {
+  syncNow('boot');
+  setInterval(() => { if (!document.hidden && sync.url) syncNow('tick'); }, 300000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && sync.url) syncNow('visible'); });
+  window.addEventListener('online', () => { if (sync.url) syncNow('online'); });
+}
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
-    }
+}
